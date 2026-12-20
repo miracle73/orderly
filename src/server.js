@@ -16,6 +16,7 @@ const mcp = require('./mcp');
 const books = require('./books');
 const media = require('./media');
 const whatsapp = require('./whatsapp');
+const voice = require('./voice');
 
 const app = express();
 app.use(express.urlencoded({ extended: false, limit: '100kb' }));
@@ -376,7 +377,7 @@ app.get('/api/public/:businessId', wrap(async (req, res) => {
   const b = await businessOr404(req.params.businessId);
   res.json({
     name: b.name, phoneNumber: b.phone_number,
-    vapiPublicKey: process.env.VAPI_PUBLIC_KEY || null, vapiAssistantId: b.vapi_assistant_id,
+    voice: voice.enabled(), vapiPublicKey: process.env.VAPI_PUBLIC_KEY || null, vapiAssistantId: b.vapi_assistant_id,
     menu: (await store.getMenu(b.id)).filter(m => m.available),
     media: await media.list(b.id, true), cover: media.coverOf(b), whatsapp: b.wa_number || null,
   });
@@ -395,6 +396,31 @@ app.post('/api/chat', wrap(async (req, res) => {
     transcript: all.filter(m => m.role !== 'system').map(m => `${m.role === 'user' ? 'Customer' : 'Orderly'}: ${m.content}`).join('\n'),
   });
   res.json({ reply, steps, order: await store.getOrder(callId) });
+}));
+
+// ---------- Voice: our own pipeline (Deepgram STT in browser, agent here, ElevenLabs TTS) ----------
+app.post('/api/voice/token', wrap(async (req, res) => {
+  if (!voice.enabled()) throw httpError(503, 'Voice is not set up');
+  await businessOr404(req.body?.businessId);
+  res.json({ token: await voice.sttToken() });
+}));
+
+app.post('/api/voice/turn', wrap(async (req, res) => {
+  if (!voice.enabled()) throw httpError(503, 'Voice is not set up');
+  const { businessId, sessionId, messages = [], greet } = req.body || {};
+  if (!/^[a-zA-Z0-9_-]{8,64}$/.test(sessionId || '') || !Array.isArray(messages) || messages.length > 80) throw httpError(400, 'Bad request');
+  const business = await businessOr404(businessId);
+  const callId = `web_${business.id}_${sessionId}`;
+  let reply;
+  if (greet) reply = `Hello! Thank you for calling ${business.name}. What would you like today?`;
+  else {
+    const ctx = { businessId: business.id, business, callId, channel: 'voice' };
+    reply = forSpeech((await runAgent(messages, ctx, agentDeps)).reply);
+    const all = [...messages, { role: 'assistant', content: reply }];
+    await store.saveTranscript({ businessId: business.id, callId, messages: all,
+      transcript: all.map(m => `${m.role === 'user' ? 'Customer' : 'Orderly'}: ${m.content}`).join('\n') });
+  }
+  res.json({ reply, audio: await voice.speak(reply), order: await store.getOrder(callId) });
 }));
 
 app.get('/api/order/:callId', wrap(async (req, res) => res.json(await store.getOrderView(req.params.callId))));

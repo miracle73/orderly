@@ -281,27 +281,53 @@ reset();
 window._add = add; window._renderOrder = renderOrder; window._stopVoice = stopVoice; window._resetLog = () => { $('#log').innerHTML = ''; renderOrder(null); };
 </script>
 <script type="module">
-// Real voice call through Vapi (natural voice, same agent + order system as phone calls).
-import Vapi from 'https://esm.sh/@vapi-ai/web@3.1.0';
+// Orderly's own voice call: mic -> Deepgram live STT -> our agent -> ElevenLabs voice. No voice platform.
 const btn = document.getElementById('vapiBtn');
-const cfg = await window.bizInfo.then(b => ({ key: b.vapiPublicKey, id: b.vapiAssistantId }), () => ({}));
-if (cfg.key && cfg.id) {
+const info = await window.bizInfo.catch(() => ({}));
+if (info.voice && navigator.mediaDevices && window.MediaRecorder) {
   btn.hidden = false;
-  const vapi = new Vapi(cfg.key);
-  let callId, poll, active = false;
-  const showOrder = async () => { if (!callId) return; const o = await fetch(API + '/api/order/' + callId).then(r => r.json()).catch(() => null); if (o) window._renderOrder(o); };
-  btn.onclick = async () => {
-    if (active) return vapi.stop();
-    window._stopVoice(); window._resetLog(); openChat(); btn.textContent = 'Connecting…';
-    try { const call = await vapi.start(cfg.id); callId = call?.id; }
-    catch (e) { btn.textContent = '📞 Talk to us'; toast(e.message || 'Could not start the call', 'error'); }
+  let ws, rec, stream, player, sid, msgs, heard = '', busy = false, live = false, t0, tick;
+  const status = t => $('#astatus').textContent = t;
+  const post = (path, body) => fetch(API + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then(async r => { const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || 'Voice error'); return j; });
+  const ring = () => new Promise(done => { const c = new AudioContext(); [0, 0.5].forEach(d => { const o = c.createOscillator(), g = c.createGain(); o.frequency.value = 440; g.gain.setValueAtTime(0.08, c.currentTime + d); g.gain.setValueAtTime(0, c.currentTime + d + 0.35); o.connect(g).connect(c.destination); o.start(c.currentTime + d); o.stop(c.currentTime + d + 0.4); }); setTimeout(() => { c.close(); done(); }, 1000); });
+  const hush = () => { if (player) { player.pause(); player = null; } };
+  const play = b64 => new Promise(done => { hush(); if (!b64 || !live) return done(); player = new Audio('data:audio/mpeg;base64,' + b64); status('Speaking…'); player.onended = player.onpause = () => { if (live) status('Listening…'); done(); }; player.play().catch(done); });
+  const say = async (body) => {
+    busy = true; status('Thinking…');
+    try { const r = await post('/api/voice/turn', { businessId: BID, sessionId: sid, messages: msgs, ...body });
+      if (!live) return; msgs.push({ role: 'assistant', content: r.reply }); window._add('tool', '🔊 ' + r.reply); if (r.order) window._renderOrder(r.order); busy = false; await play(r.audio);
+    } catch (e) { toast(e.message, 'error'); } finally { busy = false; if (heard.trim()) flush(); }
   };
-  vapi.on('call-start', () => { active = true; btn.textContent = '⏹ End call'; btn.classList.remove('ring'); $('#orb').classList.add('live'); $('#astatus').textContent = 'On a call · listening'; poll = setInterval(showOrder, 1500); });
-  vapi.on('call-end', () => { active = false; btn.textContent = '📞 Talk to us'; btn.classList.add('ring'); $('#orb').classList.remove('live'); $('#astatus').textContent = 'Online · replies instantly'; clearInterval(poll); showOrder(); window._add('tool', 'Call ended'); });
-  vapi.on('speech-start', () => $('#astatus').textContent = 'Speaking…');
-  vapi.on('speech-end', () => $('#astatus').textContent = 'Listening…');
-  vapi.on('message', m => { if (m.type === 'transcript' && m.transcriptType === 'final') window._add(m.role === 'user' ? 'user' : 'tool', (m.role === 'user' ? '' : '🔊 ') + m.transcript); });
-  vapi.on('error', e => { const m = e?.errorMsg || e?.error?.message || e?.error?.msg || e?.message || (typeof e?.error === 'string' ? e.error : ''); if (!/ended|ejected/i.test(m)) toast(m || 'The call had a problem. Please try again.', 'error'); });
+  const flush = () => { const text = heard.trim(); if (!text || busy) return; heard = ''; msgs.push({ role: 'user', content: text }); window._add('user', text); say({}); };
+  const end = (note = 'Call ended') => {
+    if (!live) return; live = false; hush(); clearInterval(tick);
+    try { ws?.readyState === 1 && ws.send(JSON.stringify({ type: 'CloseStream' })); ws?.close(); } catch {}
+    try { rec?.state !== 'inactive' && rec.stop(); } catch {} stream?.getTracks().forEach(t => t.stop());
+    btn.textContent = '📞 Talk to us'; btn.classList.add('ring'); $('#orb').classList.remove('live'); status('Online · replies instantly'); window._add('tool', note);
+  };
+  btn.onclick = async () => {
+    if (live) return end();
+    window._stopVoice(); window._resetLog(); openChat(); btn.textContent = 'Calling…'; btn.classList.remove('ring');
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+      const [{ token }] = await Promise.all([post('/api/voice/token', { businessId: BID }), ring()]);
+      const terms = [info.name, ...(info.menu || []).map(m => m.name)].filter(Boolean).slice(0, 40).map(t => 'keyterm=' + encodeURIComponent(t)).join('&');
+      ws = new WebSocket('wss://api.deepgram.com/v1/listen?model=nova-3&language=en&smart_format=true&interim_results=true&endpointing=350&utterance_end_ms=1000&vad_events=true&' + terms, ['bearer', token]);
+      await new Promise((ok, no) => { ws.onopen = ok; ws.onerror = () => no(new Error('Could not connect the call')); });
+      sid = crypto.randomUUID().replace(/-/g, ''); msgs = []; heard = ''; live = true; t0 = Date.now();
+      ws.onmessage = e => { const m = JSON.parse(e.data);
+        if (m.type === 'Results') { const t = m.channel?.alternatives?.[0]?.transcript || '';
+          if (t && player && t.split(' ').length > 1) hush(); // caller talks over the assistant: stop and listen
+          if (t && m.is_final) heard += ' ' + t; if (m.speech_final) flush(); }
+        else if (m.type === 'UtteranceEnd') flush(); };
+      ws.onclose = () => end();
+      rec = new MediaRecorder(stream); rec.ondataavailable = e => ws.readyState === 1 && e.data.size && ws.send(e.data); rec.start(250);
+      btn.textContent = '⏹ End call'; $('#orb').classList.add('live');
+      tick = setInterval(() => { if (!busy && !player) { const s = Math.floor((Date.now() - t0) / 1000); status('On call · ' + Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0') + ' · listening'); } }, 1000);
+      say({ greet: true });
+    } catch (e) { stream?.getTracks().forEach(t => t.stop()); btn.textContent = '📞 Talk to us'; btn.classList.add('ring'); toast(e.name === 'NotAllowedError' ? 'Please allow the microphone to talk to us' : e.message, 'error'); }
+  };
+  addEventListener('pagehide', () => end());
 }
 </script>
 </body></html>
