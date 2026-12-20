@@ -405,6 +405,21 @@ app.post('/api/voice/token', wrap(async (req, res) => {
   res.json({ token: await voice.sttToken() });
 }));
 
+// Warm, time-aware opener that invites the caller to talk; mentions one real item from the menu.
+async function warmGreeting(b) {
+  const h = +new Date().toLocaleString('en-GB', { timeZone: 'Africa/Lagos', hour: '2-digit', hour12: false });
+  const part = h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening';
+  const items = (await store.getMenu(b.id)).filter(m => m.available);
+  const pick = items[Math.floor(Math.random() * items.length)];
+  const tease = pick ? [` Our ${pick.name} is a favourite today.`, ` You'll love our ${pick.name}.`, ''][Math.floor(Math.random() * 3)] : '';
+  const open = [
+    `${part}, and welcome to ${b.name}! I'm so happy you called.${tease} What can I get for you today?`,
+    `${part}! You've reached ${b.name}, and you're in good hands.${tease} Tell me, what are you in the mood for?`,
+    `${part}, thank you for calling ${b.name}! It's lovely to hear from you.${tease} How can I make your day sweeter?`,
+  ];
+  return forSpeech(open[Math.floor(Math.random() * open.length)]);
+}
+
 app.post('/api/voice/turn', wrap(async (req, res) => {
   if (!voice.enabled()) throw httpError(503, 'Voice is not set up');
   const { businessId, sessionId, messages = [], greet } = req.body || {};
@@ -412,7 +427,7 @@ app.post('/api/voice/turn', wrap(async (req, res) => {
   const business = await businessOr404(businessId);
   const callId = `web_${business.id}_${sessionId}`;
   let reply;
-  if (greet) reply = `Hello! Thank you for calling ${business.name}. What would you like today?`;
+  if (greet) reply = await warmGreeting(business);
   else {
     const ctx = { businessId: business.id, business, callId, channel: 'voice' };
     reply = forSpeech((await runAgent(messages, ctx, agentDeps)).reply);
