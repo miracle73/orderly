@@ -27,7 +27,7 @@
 <ol><li>Customer calls the shared line, or opens the business's ordering page.</li><li>The AI takes the order and confirms it.</li><li>Paystack link → customer pays → the order is marked <b>Paid</b> and the business gets an email.</li><li>The kitchen prepares it and updates its status.</li></ol>
 
 <h2>Built with</h2>
-<table><tr><th>Voice</th><td>Vapi (speech-to-text and text-to-speech; the conversation is handled by our own agent)</td></tr>
+<table><tr><th>Voice</th><td>Orderly Voice: our own GPU voice server (open-source Whisper listens, Kokoro speaks, Silero VAD handles turn-taking)</td></tr>
 <tr><th>AI</th><td>OpenRouter LLM with a server-side tool-calling agent loop</td></tr>
 <tr><th>Payments</th><td>Paystack (platform account + per-business subaccounts)</td></tr>
 <tr><th>Backend</th><td>Node.js on AWS Lambda, Neon Postgres</td></tr>

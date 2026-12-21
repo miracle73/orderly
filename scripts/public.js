@@ -1,4 +1,4 @@
-// Local dev: run the server behind a public HTTPS tunnel (cloudflared) so Vapi and Paystack can reach it.
+// Local dev: run the server behind a public HTTPS tunnel (cloudflared) so Paystack and Twilio can reach it.
 // After it starts, press "Re-sync voice agent" in Setup so the business's assistant points at the tunnel.
 require('dotenv').config();
 const { spawn } = require('child_process');

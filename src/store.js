@@ -28,13 +28,6 @@ async function findBusinesses(query) {
     [digits.length === 4 ? digits : '-', q || '-', words.length ? words.map(w => `%${w}%`) : ['-']]);
   return rows;
 }
-async function getRoute(callId) {
-  const { rows } = await pool.query('SELECT business_id FROM call_routes WHERE call_id = $1', [callId]);
-  return rows[0]?.business_id || null;
-}
-async function setRoute(callId, businessId) {
-  await pool.query('INSERT INTO call_routes (call_id, business_id) VALUES ($1, $2) ON CONFLICT (call_id) DO UPDATE SET business_id = $2', [callId, businessId]);
-}
 async function getBusinessByEmail(email) {
   const { rows } = await pool.query('SELECT * FROM businesses WHERE email = lower($1)', [email]);
   return rows[0] || null;
@@ -171,7 +164,7 @@ async function listTranscripts(businessId) {
 }
 
 module.exports = {
-  pool, createBusiness, findBusinesses, getRoute, setRoute, getBusinessByEmail, getBusiness, getBusinessByVerifyHash, getBusinessByResetHash, getBusinessByMcpHash, updateBusiness,
+  pool, createBusiness, findBusinesses, getBusinessByEmail, getBusiness, getBusinessByVerifyHash, getBusinessByResetHash, getBusinessByMcpHash, updateBusiness,
   getMenu, addMenuItem, updateMenuItem, deleteMenuItem,
   getOrder, getOrderView, setPaymentUrl, mutate, listOrders, setFulfilment,
   saveTranscript, listTranscripts,

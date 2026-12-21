@@ -27,12 +27,11 @@ async function send(to, { subject, html, text }) {
 
 // Notifications must never break signup, ordering or payment.
 const safe = p => p.catch(e => console.error('email failed:', e.message));
-const shared = () => process.env.SHARED_PHONE_NUMBER || null;
 
 module.exports = {
   send,
   sendVerification: (to, businessName, link) => send(to, T.verifyEmail({ businessName, link })),
-  sendWelcome: b => safe(send(b.email, T.welcome({ businessName: b.name, shortCode: b.short_code, sharedNumber: shared() }))),
+  sendWelcome: b => safe(send(b.email, T.welcome({ businessName: b.name, shortCode: b.short_code }))),
   sendOrderConfirmed: (b, orderId, order, customer) => safe(send(b.email, T.newOrder({ businessName: b.name, orderId, order, customer }))),
   sendPaymentReceived: (b, orderId, order, customer) => safe(send(b.email, T.paymentReceived({ orderId, order, customer }))),
   sendPasswordReset: (to, businessName, link) => send(to, T.passwordReset({ businessName, link })),

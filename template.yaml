@@ -7,9 +7,6 @@ Parameters:
   AppSecret: { Type: String, NoEcho: true }
   OpenRouterApiKey: { Type: String, NoEcho: true }
   OpenRouterModel: { Type: String, Default: openai/gpt-4o-mini }
-  VapiApiKey: { Type: String, NoEcho: true }
-  VapiPublicKey: { Type: String }
-  VapiSecret: { Type: String, NoEcho: true }
   FrontendUrl: { Type: String, Description: 'Vercel URL, e.g. https://orderly.vercel.app' }
   SmsWebhookUrl: { Type: String, Default: '' }
   SmsApiKey: { Type: String, Default: '', NoEcho: true }
@@ -31,9 +28,6 @@ Resources:
           APP_SECRET: !Ref AppSecret
           OPENROUTER_API_KEY: !Ref OpenRouterApiKey
           OPENROUTER_MODEL: !Ref OpenRouterModel
-          VAPI_API_KEY: !Ref VapiApiKey
-          VAPI_PUBLIC_KEY: !Ref VapiPublicKey
-          VAPI_SECRET: !Ref VapiSecret
           FRONTEND_URL: !Ref FrontendUrl
           SMS_WEBHOOK_URL: !Ref SmsWebhookUrl
           SMS_API_KEY: !Ref SmsApiKey

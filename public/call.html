@@ -138,7 +138,7 @@ body.chat-open .drawer{transform:none}body.chat-open .scrim{opacity:1;pointer-ev
   
   <div class="inner"><div class="avatar" id="avatar">·</div>
     <div><h1 id="htitle">Welcome</h1><p id="htag">Order, book or ask anything. Our AI assistant replies instantly, day or night, and you pay securely with Paystack.</p></div>
-    <div class="cta"><button class="primary ring" id="vapiBtn" hidden>📞 Talk to us</button><button type="button" id="chatBtn">💬 Chat to order</button><a class="btn" id="waBtn" hidden target="_blank" rel="noopener" style="background:#25D366;color:#062b13;border:0;font-weight:600">WhatsApp</a></div></div></section>
+    <div class="cta"><button class="primary ring" id="talkBtn" hidden>📞 Talk to us</button><button type="button" id="chatBtn">💬 Chat to order</button><a class="btn" id="waBtn" hidden target="_blank" rel="noopener" style="background:#25D366;color:#062b13;border:0;font-weight:600">WhatsApp</a></div></div></section>
 </div>
 <section class="trust"><div><i>⚡</i><span><b>Instant replies</b>No waiting on hold</span></div><div><i>🔒</i><span><b>Secure payment</b>Protected by Paystack</span></div>
   <div><i>🧾</i><span><b>Instant receipt</b>For every paid order</span></div><div><i>🌙</i><span><b>Open 24/7</b>Order any time</span></div></section>
@@ -282,7 +282,7 @@ window._add = add; window._renderOrder = renderOrder; window._stopVoice = stopVo
 </script>
 <script type="module">
 // Orderly Voice client: mic -> 16 kHz PCM -> our GPU voice server (VAD + Whisper + Kokoro) -> 24 kHz PCM back.
-const btn = document.getElementById('vapiBtn');
+const btn = document.getElementById('talkBtn');
 const info = await window.bizInfo.catch(() => ({}));
 if (info.voice && navigator.mediaDevices && window.AudioWorkletNode) {
   btn.hidden = false;

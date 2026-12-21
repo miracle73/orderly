@@ -8,7 +8,8 @@ The model never holds order state. A deterministic state machine (`src/orderMach
 - **Backend:** AWS Lambda with a Function URL (`template.yaml`), running the Express app through `src/lambda.js`.
 - **Database:** Neon Postgres, free tier, in the AWS us-east-1 region.
 - **Frontend:** the `public/` folder deployed as a static site on Vercel.
-- **Per business:** a Vapi assistant whose LLM URL includes the business id, a Vapi or Twilio phone number, and the business's own Paystack key, stored AES-GCM encrypted.
+- **Voice:** Orderly Voice, our own GPU server on Modal (voice/server.py): Silero VAD for turn-taking, Whisper listens, Kokoro speaks; Lambda signs call passes and runs the brain.
+- **Per business:** the business's own Paystack key, stored AES-GCM encrypted.
 
 ## Local dev
 ```

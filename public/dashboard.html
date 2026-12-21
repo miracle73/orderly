@@ -100,17 +100,6 @@
         <form id="f-pay" class="row"><select name="bankCode" id="banks" required style="min-width:220px"><option value="">Choose your bank…</option></select>
           <input name="accountNumber" inputmode="numeric" pattern="\d{10}" maxlength="10" placeholder="10-digit account number" required style="width:200px">
           <button class="primary">Verify &amp; save</button></form></div>
-      <div class="card" hidden><h3>3. Phone number <span id="phone-status"></span></h3>
-        <div id="phone-none">
-          <p class="muted">Get a number customers can call. Free Vapi numbers are US numbers; to use a Nigerian line, import a Twilio number.</p>
-          <form id="f-phone" class="row"><input name="areaCode" placeholder="US area code (optional)" style="width:200px"><button class="primary">Get a free number</button></form>
-          <details style="margin-top:10px"><summary>Use my own Twilio number</summary>
-            <form id="f-twilio" class="row" style="margin-top:8px"><input name="twilioNumber" placeholder="+234…" required><input name="twilioAccountSid" placeholder="Twilio Account SID" required><input name="twilioAuthToken" type="password" placeholder="Twilio Auth Token" required><button>Import number</button></form></details>
-        </div>
-        <p id="phone-has" hidden>Customers call <b id="phone-num"></b> and Orderly answers.</p>
-        <div id="phone-shared" hidden><p style="font-size:17px;margin:0 0 6px">Customers call <b id="shared-num"></b></p>
-          <p class="muted" style="margin:0">and say <b id="shared-name"></b> or your code <b id="shared-code" style="color:var(--brand2);font-size:18px"></b>. Share this on your flyers, WhatsApp and Instagram.</p></div>
-        <p class="muted">Voice agent: <span id="voice-status"></span> <button id="sync" style="margin-left:8px">Re-sync voice agent</button></p></div>
       <div class="card"><h3>3. Connect AI assistants (MCP)</h3>
         <p class="muted">Run your shop from Claude, ChatGPT or Cursor: "How much did I make today?", "Mark order 12 ready", "Jollof is finished". Create a key, then add Orderly as an MCP server in your assistant.</p>
         <button type="button" class="primary" id="mcpBtn">Create MCP key</button>
@@ -159,12 +148,6 @@ function renderMe() {
   $('#pay-status').innerHTML = me.payout ? '<span class="ok">✓ connected</span>' : '<span class="muted">not set up</span>';
   $('#payout-now').hidden = !me.payout;
   if (me.payout) $('#payout-now').innerHTML = `Paying out to <b>${esc(me.payout.accountName)}</b> · ${esc(me.payout.bankName)} ••••${esc(me.payout.accountLast4)}<br><span class="muted">To change it, enter a new account below.</span>`;
-  $('#phone-status').innerHTML = me.phoneNumber ? '<span class="ok">✓ live</span>' : '';
-  const shared = !me.phoneNumber && me.sharedNumber;
-  $('#phone-none').hidden = !!me.phoneNumber || !!shared; $('#phone-has').hidden = !me.phoneNumber; $('#phone-num').textContent = me.phoneNumber || '';
-  $('#phone-shared').hidden = !shared;
-  if (shared) { $('#shared-num').textContent = me.sharedNumber; $('#shared-name').textContent = `“${me.name}”`; $('#shared-code').textContent = me.shortCode; $('#phone-status').innerHTML = '<span class="ok">✓ live</span>'; }
-  $('#voice-status').innerHTML = me.voiceReady ? '<span class="ok">ready</span>' : 'not set up';
   renderBanner();
 }
 // Banner only while something is missing: menu items, bank account, or a phone line.
@@ -179,8 +162,6 @@ async function loadMe() { me = await api('/api/me'); renderMe(); }
 $('#f-name').onsubmit = guard(async e => { me = await api('/api/me', { method: 'PATCH', body: JSON.stringify({ name: e.target.name.value }) }); renderMe(); toast('Business name saved'); });
 $('#f-pay').onsubmit = guard(async e => { me = await api('/api/me/payout', { method: 'POST', body: JSON.stringify(Object.fromEntries(new FormData(e.target))) }); e.target.reset(); renderMe(); toast(`Bank account saved: ${me.payout.accountName}`); });
 api('/api/banks').then(banks => { $('#banks').insertAdjacentHTML('beforeend', banks.map(b => `<option value="${esc(b.code)}">${esc(b.name)}</option>`).join('')); }).catch(() => {});
-$('#f-phone').onsubmit = guard(async e => { me = await api('/api/me/phone-number', { method: 'POST', body: JSON.stringify(Object.fromEntries(new FormData(e.target))) }); renderMe(); });
-$('#f-twilio').onsubmit = guard(async e => { me = await api('/api/me/phone-number', { method: 'POST', body: JSON.stringify(Object.fromEntries(new FormData(e.target))) }); renderMe(); });
 $('#f-pw').onsubmit = guard(async e => { await api('/api/me/password', { method: 'POST', body: JSON.stringify(Object.fromEntries(new FormData(e.target))) }); e.target.reset(); toast('Password changed. We sent you a confirmation email.'); });
 $('#mcpBtn').onclick = guard(async () => {
   if (!$('#mcpOut').hidden && !(await confirmModal({ title: 'Create a new key?', message: 'Your current MCP key will stop working.', ok: 'Create new key' }))) return;
@@ -204,7 +185,6 @@ $('#coverFile').onchange = guard(async e => {
   me = await api('/api/me/cover', { method: 'POST', body: JSON.stringify({ key }) }); renderMe(); toast('Cover updated. Your customer page looks great!');
 });
 $('#coverDel').onclick = guard(async () => { me = await api('/api/me/cover', { method: 'DELETE' }); renderMe(); toast('Back to the Orderly default cover'); });
-$('#sync').onclick = guard(async () => { me = await api('/api/me/voice/sync', { method: 'POST' }); renderMe(); toast('Voice agent updated'); });
 
 async function loadOrders() {
   const rows = await api('/api/me/orders');

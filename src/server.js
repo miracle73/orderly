@@ -5,12 +5,11 @@ const store = require('./store');
 const paystack = require('./paystack');
 const sms = require('./sms');
 const llm = require('./llm');
-const vapi = require('./vapi');
 const auth = require('./auth');
 const email = require('./email');
 const crypto = require('crypto');
 const { runTool } = require('./tools');
-const { runAgent, runRouter } = require('./agent');
+const { runAgent } = require('./agent');
 const { forSpeech } = require('./speech');
 const mcp = require('./mcp');
 const books = require('./books');
@@ -51,9 +50,8 @@ async function businessOr404(id) {
 
 const profile = (b, req) => ({
   id: b.id, name: b.name, email: b.email, phoneNumber: b.phone_number,
-  voiceReady: !!b.vapi_assistant_id, emailVerified: b.email_verified, shortCode: b.short_code, authProvider: b.auth_provider, cover: media.coverOf(b),
+  voiceReady: voice.enabled(), emailVerified: b.email_verified, shortCode: b.short_code, authProvider: b.auth_provider, cover: media.coverOf(b),
   whatsapp: b.wa_number ? { number: b.wa_number } : null, whatsappWebhookUrl: `${baseUrl(req)}/whatsapp/twilio/${b.id}`,
-  sharedNumber: process.env.SHARED_PHONE_NUMBER || null,
   payout: b.bank_code ? { bankName: b.bank_name, accountName: b.account_name, accountLast4: String(b.account_number).slice(-4) } : null,
 });
 
@@ -78,9 +76,6 @@ app.post('/api/auth/signup', wrap(async (req, res) => {
   const existing = await store.getBusinessByEmail(email);
   if (existing) throw httpError(409, existing.auth_provider === 'google' ? 'This email signs in with Google. Use "Continue with Google" instead.' : 'An account with this email already exists. Log in instead.');
   const b = await store.createBusiness({ name: name.trim(), email, passwordHash: auth.hashPassword(password) });
-  try {
-    await store.updateBusiness(b.id, { vapi_assistant_id: await vapi.syncAssistant(b, baseUrl(req)) });
-  } catch (e) { console.error('assistant create failed', e.message); }
   try { await sendVerify(b, req); } catch (e) { console.error('verification email failed', e.message); }
   res.json({ verifyRequired: true, email: b.email });
 }));
@@ -130,7 +125,6 @@ app.post('/api/auth/google', wrap(async (req, res) => {
     const name = String(businessName || '').trim() || `${g.given_name || g.name || 'My'}'s Business`;
     b = await store.createBusiness({ name, email: g.email, passwordHash: auth.hashPassword(crypto.randomBytes(24).toString('hex')) });
     await store.updateBusiness(b.id, { email_verified: true, auth_provider: 'google' });
-    try { await store.updateBusiness(b.id, { vapi_assistant_id: await vapi.syncAssistant(b, baseUrl(req)) }); } catch (e) { console.error('assistant create failed', e.message); }
     await email.sendWelcome(b);
     created = true;
   } else if (!b.email_verified) {
@@ -180,7 +174,6 @@ me.patch('/', wrap(async (req, res) => {
   if (name?.trim()) fields.name = name.trim();
   await store.updateBusiness(req.businessId, fields);
   const b = await businessOr404(req.businessId);
-  if (fields.name) await vapi.syncAssistant(b, baseUrl(req)).catch(e => console.error(e.message));
   res.json(profile(b, req));
 }));
 
@@ -204,27 +197,6 @@ me.post('/payout', wrap(async (req, res) => {
   const updated = await businessOr404(b.id);
   await email.sendPayoutUpdated(updated);
   res.json(profile(updated, req));
-}));
-
-me.post('/voice/sync',wrap(async (req, res) => {
-  const b = await businessOr404(req.businessId);
-  try { await store.updateBusiness(b.id, { vapi_assistant_id: await vapi.syncAssistant(b, baseUrl(req)) }); }
-  catch (e) { throw httpError(502, e.message); }
-  res.json(profile(await businessOr404(b.id), req));
-}));
-
-me.post('/phone-number', wrap(async (req, res) => {
-  let b = await businessOr404(req.businessId);
-  if (b.vapi_phone_number_id) throw httpError(409, 'This business already has a phone number');
-  try {
-    if (!b.vapi_assistant_id) {
-      await store.updateBusiness(b.id, { vapi_assistant_id: await vapi.syncAssistant(b, baseUrl(req)) });
-      b = await businessOr404(b.id);
-    }
-    const { id, number } = await vapi.provisionNumber(b, req.body || {});
-    await store.updateBusiness(b.id, { vapi_phone_number_id: id, phone_number: number });
-  } catch (e) { throw httpError(502, e.message); }
-  res.json(profile(await businessOr404(b.id), req));
 }));
 
 me.post('/password', wrap(async (req, res) => {
@@ -297,12 +269,6 @@ me.patch('/orders/:id', wrap(async (req, res) => {
   res.json({ ok: true });
 }));
 me.get('/transcripts', wrap(async (req, res) => res.json(await store.listTranscripts(req.businessId))));
-// Keep the voice assistant's listening vocabulary in sync with the menu.
-async function resyncVoice(bid, req) {
-  try { const b = await store.getBusiness(bid); if (b?.vapi_assistant_id) await vapi.syncAssistant(b, baseUrl(req), (await store.getMenu(bid)).map(m => m.name)); }
-  catch (e) { console.error('voice resync', e.message); }
-}
-
 me.get('/menu', wrap(async (req, res) => res.json(await store.getMenu(req.businessId))));
 me.post('/menu', wrap(async (req, res) => {
   const { name, aliases, priceNaira } = req.body || {};
@@ -311,7 +277,6 @@ me.post('/menu', wrap(async (req, res) => {
       name, priceKobo: kobo(priceNaira), aliases: String(aliases || '').split(',').map(s => s.trim()).filter(Boolean),
     });
   } catch (e) { throw httpError(400, e.code === '23505' ? 'That item already exists' : e.message); }
-  await resyncVoice(req.businessId, req);
   res.json({ ok: true });
 }));
 me.patch('/menu/:id', wrap(async (req, res) => {
@@ -322,10 +287,9 @@ me.patch('/menu/:id', wrap(async (req, res) => {
       aliases: aliases === undefined ? undefined : String(aliases).split(',').map(s => s.trim()).filter(Boolean),
     });
   } catch (e) { throw httpError(400, e.code === '23505' ? 'Another item already has that name' : e.message); }
-  await resyncVoice(req.businessId, req);
   res.json({ ok: true });
 }));
-me.delete('/menu/:id', wrap(async (req, res) => { await store.deleteMenuItem(req.businessId, +req.params.id); await resyncVoice(req.businessId, req); res.json({ ok: true }); }));
+me.delete('/menu/:id', wrap(async (req, res) => { await store.deleteMenuItem(req.businessId, +req.params.id); res.json({ ok: true }); }));
 app.use('/api/me', me);
 
 // ---------- MCP server (Streamable HTTP, stateless) ----------
@@ -377,7 +341,7 @@ app.get('/api/public/:businessId', wrap(async (req, res) => {
   const b = await businessOr404(req.params.businessId);
   res.json({
     name: b.name, phoneNumber: b.phone_number,
-    voice: voice.enabled(), voiceWarm: voice.enabled() ? process.env.VOICE_URL + '/warm' : null, vapiPublicKey: process.env.VAPI_PUBLIC_KEY || null, vapiAssistantId: b.vapi_assistant_id,
+    voice: voice.enabled(), voiceWarm: voice.enabled() ? process.env.VOICE_URL + '/warm' : null, 
     menu: (await store.getMenu(b.id)).filter(m => m.available),
     media: await media.list(b.id, true), cover: media.coverOf(b), whatsapp: b.wa_number || null,
   });
@@ -398,7 +362,7 @@ app.post('/api/chat', wrap(async (req, res) => {
   res.json({ reply, steps, order: await store.getOrder(callId) });
 }));
 
-// ---------- Voice: our own pipeline (Deepgram STT in browser, agent here, ElevenLabs TTS) ----------
+// ---------- Voice: Orderly Voice (our own GPU server: Silero VAD + Whisper + Kokoro) ----------
 // Warm, time-aware opener that invites the caller to talk; mentions one real item from the menu.
 async function warmGreeting(b) {
   const h = +new Date().toLocaleString('en-GB', { timeZone: 'Africa/Lagos', hour: '2-digit', hour12: false });
@@ -442,62 +406,6 @@ app.post('/api/voice/brain', wrap(async (req, res) => {
 }));
 
 app.get('/api/order/:callId', wrap(async (req, res) => res.json(await store.getOrderView(req.params.callId))));
-
-// ---------- Voice: Vapi custom LLM (OpenAI-compatible) ----------
-// Secret + business id are path segments because Vapi appends /chat/completions to the configured URL.
-app.post('/llm/:key/:businessId/chat/completions', wrap(async (req, res) => {
-  if (req.params.key !== process.env.VAPI_SECRET) return res.sendStatus(401);
-  const { messages = [], call = {} } = req.body;
-  const callId = call.id || `unknown_${Date.now()}`;
-  const base = { callId, phone: call.customer?.number, channel: 'phone' };
-
-  let reply;
-  try {
-    // "shared" = the one phone number all businesses share; route the call once we know which business.
-    const routed = req.params.businessId === 'shared' ? await store.getRoute(callId) : req.params.businessId;
-    if (routed) {
-      const business = await businessOr404(routed);
-      ({ reply } = await runAgent(messages, { ...base, businessId: business.id, business }, agentDeps));
-    } else {
-      ({ reply } = await runRouter(messages, base, {
-        llm: llm.chat, findBusinesses: store.findBusinesses,
-        connect: async found => {
-          await store.setRoute(callId, found.id);
-          const business = await store.getBusiness(found.id);
-          const r = await runAgent(messages, { ...base, businessId: business.id, business }, agentDeps);
-          return { reply: `You're through to ${business.name}. ${r.reply}` };
-        },
-      }));
-    }
-  } catch (e) { console.error('agent error', e); reply = 'Sorry, I had a small problem. Could you say that again?'; }
-
-  reply = forSpeech(reply); // amounts in words, no links/markdown for the phone voice
-  const id = `chatcmpl-${Date.now()}`;
-  const created = Math.floor(Date.now() / 1000);
-  if (req.body.stream === false) {
-    return res.json({ id, object: 'chat.completion', created, model: 'orderly', choices: [{ index: 0, message: { role: 'assistant', content: reply }, finish_reason: 'stop' }] });
-  }
-  const chunk = c => `data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created, model: 'orderly', choices: [{ index: 0, ...c }] })}\n\n`;
-  res.set({ 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
-  res.send(chunk({ delta: { role: 'assistant', content: reply } }) + chunk({ delta: {}, finish_reason: 'stop' }) + 'data: [DONE]\n\n');
-}));
-
-// End-of-call report -> transcripts for QA.
-app.post('/vapi/:businessId', wrap(async (req, res) => {
-  if (req.get('x-vapi-secret') !== process.env.VAPI_SECRET) return res.sendStatus(401);
-  const msg = req.body?.message || {};
-  const bid = req.params.businessId === 'shared' ? await store.getRoute(msg.call?.id || '') : req.params.businessId;
-  if (!bid) return res.json({}); // caller hung up before choosing a business
-  const b = await businessOr404(bid);
-  if (msg.type === 'end-of-call-report' && msg.call?.id) {
-    await store.saveTranscript({
-      businessId: b.id, callId: msg.call.id, phone: msg.call.customer?.number,
-      transcript: msg.artifact?.transcript ?? msg.transcript, messages: msg.artifact?.messages ?? msg.messages,
-      recordingUrl: msg.artifact?.recordingUrl ?? msg.recordingUrl, endedReason: msg.endedReason,
-    });
-  }
-  res.json({});
-}));
 
 // ---------- Payments: each business sets this URL as the webhook in its own Paystack dashboard ----------
 // Work is done before responding because Lambda freezes once the response is sent.

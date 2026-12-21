@@ -192,7 +192,7 @@ const created = { emails: [], phoneIds: [] };
 
   // --- Public page data
   r = await req(`/api/public/${meA.id}`);
-  ok(r.status === 200 && r.body.menu.length === 2 && r.body.vapiAssistantId, 'public ordering page data (only available items)');
+  ok(r.status === 200 && r.body.menu.length === 2 && r.body.voice === true, 'public ordering page data (only available items)');
   ok((await req('/api/public/00000000-0000-0000-0000-000000000000')).status === 404, 'unknown business 404');
 
   // --- Web ordering through the AI agent
@@ -234,63 +234,31 @@ const created = { emails: [], phoneIds: [] };
   view = (await req(`/api/order/${webCall}`)).body;
   ok(r.status === 200 && view.status === 'awaiting_payment', 'signed webhook for an UNPAID transaction does not mark it paid');
 
-  // --- Voice: Vapi custom-LLM endpoint
-  const callId = `e2e-call-${stamp}`;
-  const voice = async content => {
-    const res = await req(`/llm/${env.VAPI_SECRET}/${meA.id}/chat/completions`, {
-      body: { stream: true, call: { id: callId, customer: { number: '+2348000000000' } }, messages: [{ role: 'system', content: 'x' }, { role: 'user', content }] },
-    });
-    const text = String(res.body).split('\n').filter(l => l.startsWith('data: {')).map(l => JSON.parse(l.slice(6)).choices[0].delta.content || '').join('');
-    console.log(`   📞 ${content}\n   🔊 ${text}`);
-    return { status: res.status, text, type: res.headers.get('content-type') };
-  };
-  const v = await voice('Hello, one jollof rice please');
-  ok(v.status === 200 && v.type.includes('text/event-stream') && v.text.length > 0, 'voice endpoint streams a reply (SSE)');
+  // --- Orderly Voice: signed call pass + brain route used by our GPU voice server
+  r = await req('/api/voice/pass', { body: { businessId: meA.id } });
+  ok(r.status === 200 && r.body.url.startsWith('wss://') && r.body.pass.includes('.'), 'voice call pass issued (signed, wss url)');
+  const vsid = r.body.sessionId, callId = `web_${meA.id}_${vsid}`;
+  ok((await req('/api/voice/brain', { body: { businessId: meA.id, sessionId: vsid, messages: [] } })).status === 401, 'voice brain rejects calls without the server secret');
+  const brain = body => req('/api/voice/brain', { headers: { 'x-voice-secret': env.VOICE_SECRET }, body: { businessId: meA.id, sessionId: vsid, ...body } });
+  r = await brain({ greet: true });
+  ok(r.status === 200 && r.body.reply.includes('E2E Kitchen'), 'warm voice greeting names the business', r.body.reply);
+  r = await brain({ messages: [{ role: 'user', content: 'Hello, one jollof rice please' }] });
+  console.log('   📞 Hello, one jollof rice please\n   🔊 ' + r.body.reply);
+  ok(r.status === 200 && !/\d{3,}/.test(r.body.reply), 'voice reply says amounts in words');
   view = (await req(`/api/order/${callId}`)).body;
   ok(view.items?.[0]?.name === 'Jollof Rice', 'voice order saved for the call');
-  ok((await req(`/llm/wrong-secret/${meA.id}/chat/completions`, { body: { messages: [] } })).status === 401, 'voice endpoint rejects wrong secret');
 
-  // --- Shared phone line: caller picks the business by code, then orders
-  const code = (await req('/api/me', { token: tA })).body.shortCode;
-  ok(/^\d{4}$/.test(code || ''), 'business has a 4-digit code', code);
-  const sharedCall = `e2e-shared-${stamp}`, hist = [];
-  const shared = async content => {
-    hist.push({ role: 'user', content });
-    const res = await req(`/llm/${env.VAPI_SECRET}/shared/chat/completions`, { body: { stream: true, call: { id: sharedCall }, messages: hist } });
-    const text = String(res.body).split('\n').filter(l => l.startsWith('data: {')).map(l => JSON.parse(l.slice(6)).choices[0].delta.content || '').join('');
-    hist.push({ role: 'assistant', content: text });
-    console.log(`   ☎️  ${content}\n   🔊 ${text}`);
-    return text;
-  };
-  const t1 = await shared(`I want to order from business code ${code.split('').join(' ')}`);
-  ok(t1.includes('E2E Kitchen'), 'shared line connects caller to the right business by code');
-  await shared('One jollof rice please');
-  view = (await req(`/api/order/${sharedCall}`)).body;
-  ok(view.items?.[0]?.name === 'Jollof Rice', 'order on shared line saved to that business');
-
-  // --- End-of-call report → transcripts
-  r = await req(`/vapi/${meA.id}`, { headers: { 'x-vapi-secret': env.VAPI_SECRET }, body: { message: { type: 'end-of-call-report', call: { id: callId, customer: { number: '+2348000000000' } }, endedReason: 'customer-ended-call', artifact: { transcript: 'AI: Hello\nUser: One jollof', messages: [] } } } });
-  ok(r.status === 200, 'end-of-call report accepted');
-  ok((await req(`/vapi/${meA.id}`, { body: { message: {} } })).status === 401, 'end-of-call report needs secret');
   const tx = (await req('/api/me/transcripts', { token: tA })).body;
-  ok(tx.some(t => t.call_id === callId) && tx.some(t => t.call_id === webCall), 'transcripts listed (phone + web)');
+  ok(tx.some(t => t.call_id === callId) && tx.some(t => t.call_id === webCall), 'transcripts listed (voice + web)');
   ok(!(await req('/api/me/transcripts', { token: tB })).body.some(t => t.call_id === callId || t.call_id === webCall), "other business can't see my transcripts");
 
   // --- Orders dashboard
   const orders = (await req('/api/me/orders', { token: tA })).body;
-  ok(orders.length === 4, 'dashboard lists all 4 orders (web, phone, shared line, WhatsApp)');
+  ok(orders.length === 3, 'dashboard lists all 3 orders (web, voice, WhatsApp)');
   r = await req(`/api/me/orders/${orders[0].id}`, { method: 'PATCH', token: tA, body: { fulfilment: 'preparing' } });
   ok(r.status === 200, 'update kitchen status');
   ok((await req(`/api/me/orders/${orders[0].id}`, { method: 'PATCH', token: tA, body: { fulfilment: 'hacked' } })).status === 400, 'bad kitchen status rejected');
   ok((await req('/api/me/orders', { token: tB })).body.length === 0, "other business can't see my orders");
-
-  // --- Phone number (free Vapi number)
-  r = await req('/api/me/phone-number', { token: tA, body: {} });
-  if (/maximum number of free phone numbers/.test(r.body.error || '')) console.log('⏭️  get a phone number — skipped: Vapi free-number limit used by a real business');
-  else {
-    ok(r.status === 200 && r.body.phoneNumber, 'get a phone number', r.body.phoneNumber || JSON.stringify(r.body));
-    ok((await req('/api/me/phone-number', { token: tA, body: {} })).status === 409, 'second number blocked');
-  }
 
   console.log(`\nPayment link for a manual test payment (Paystack test card): ${(await req(`/api/order/${webCall}`)).body.paymentUrl}`);
   console.log(`\n${pass} passed, ${fail} failed`);
@@ -322,12 +290,7 @@ async function verifyEmail(email) {
 
 async function cleanup() {
   const db = await getDb();
-  const { rows } = await db.query("DELETE FROM businesses WHERE email LIKE 'e2e-%@example.com' RETURNING vapi_assistant_id, vapi_phone_number_id");
+  const { rows } = await db.query("DELETE FROM businesses WHERE email LIKE 'e2e-%@example.com' RETURNING id");
   await db.end();
-  const del = p => fetch(`https://api.vapi.ai${p}`, { method: 'DELETE', headers: { Authorization: `Bearer ${env.VAPI_API_KEY}` } });
-  for (const b of rows) {
-    if (b.vapi_phone_number_id) await del(`/phone-number/${b.vapi_phone_number_id}`);
-    if (b.vapi_assistant_id) await del(`/assistant/${b.vapi_assistant_id}`);
-  }
-  console.log(`🧹 cleaned up ${rows.length} test businesses (+ their Vapi assistants/numbers)`);
+  console.log(`🧹 cleaned up ${rows.length} test businesses`);
 }
