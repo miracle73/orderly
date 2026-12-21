@@ -1,30 +1,19 @@
-// Orderly's own voice pipeline (no voice platform):
-//   browser mic --stream--> Deepgram (live STT, short-lived token minted here)
-//   final utterance --> /api/voice/turn --> our agent + Postgres order state --> ElevenLabs TTS --> browser
-const enabled = () => !!(process.env.DEEPGRAM_API_KEY && process.env.ELEVENLABS_API_KEY);
+// Orderly Voice: our own GPU voice server (voice/server.py on Modal: Silero VAD + Whisper + Kokoro).
+// Lambda only mints short signed call passes and serves the "brain" (agent + order state) to that server.
+const crypto = require('crypto');
+const enabled = () => !!(process.env.VOICE_URL && process.env.VOICE_SECRET);
+const b64u = b => Buffer.from(b).toString('base64url');
 
-// Short-lived Deepgram token so the browser can stream audio directly without seeing our API key.
-async function sttToken() {
-  const r = await fetch('https://api.deepgram.com/v1/auth/grant', {
-    method: 'POST',
-    headers: { Authorization: `Token ${process.env.DEEPGRAM_API_KEY}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ttl_seconds: 60 }),
-  });
-  if (!r.ok) throw Object.assign(new Error('Voice is unavailable right now'), { status: 502 });
-  return (await r.json()).access_token;
+// Pass the browser presents to the voice server: base64url(json).hmac, valid 2 minutes, one business only.
+function callPass(bid, sid, terms) {
+  const body = b64u(JSON.stringify({ bid, sid, terms, exp: Math.floor(Date.now() / 1000) + 120 }));
+  return body + '.' + crypto.createHmac('sha256', process.env.VOICE_SECRET).update(body).digest('base64url');
 }
 
-// Text -> MP3 (base64). Flash model = lowest latency.
-const JESSICA = 'cgSgspJ2msm6clMCkdW9'; // default voice, works on every plan
-async function speak(text, voice = process.env.ELEVENLABS_VOICE_ID || JESSICA) {
-  const r = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${voice}?output_format=mp3_44100_64`, {
-    method: 'POST',
-    headers: { 'xi-api-key': process.env.ELEVENLABS_API_KEY, 'Content-Type': 'application/json', Accept: 'audio/mpeg' },
-    body: JSON.stringify({ text, model_id: 'eleven_flash_v2_5', voice_settings: { stability: 0.45, similarity_boost: 0.8, style: 0.25, use_speaker_boost: true } }),
-  });
-  if (r.status === 402 && voice !== JESSICA) return speak(text, JESSICA); // library voice needs a paid plan
-  if (!r.ok) { console.error('tts', r.status, (await r.text()).slice(0, 200)); return null; }
-  return Buffer.from(await r.arrayBuffer()).toString('base64');
-}
+// Server-to-server check for calls from the voice server.
+const fromVoiceServer = req => {
+  const a = Buffer.from(String(req.get('x-voice-secret') || '')), b = Buffer.from(process.env.VOICE_SECRET || '');
+  return a.length === b.length && b.length > 0 && crypto.timingSafeEqual(a, b);
+};
 
-module.exports = { enabled, sttToken, speak };
+module.exports = { enabled, callPass, fromVoiceServer };

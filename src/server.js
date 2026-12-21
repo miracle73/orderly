@@ -377,7 +377,7 @@ app.get('/api/public/:businessId', wrap(async (req, res) => {
   const b = await businessOr404(req.params.businessId);
   res.json({
     name: b.name, phoneNumber: b.phone_number,
-    voice: voice.enabled(), vapiPublicKey: process.env.VAPI_PUBLIC_KEY || null, vapiAssistantId: b.vapi_assistant_id,
+    voice: voice.enabled(), voiceWarm: voice.enabled() ? process.env.VOICE_URL + '/warm' : null, vapiPublicKey: process.env.VAPI_PUBLIC_KEY || null, vapiAssistantId: b.vapi_assistant_id,
     menu: (await store.getMenu(b.id)).filter(m => m.available),
     media: await media.list(b.id, true), cover: media.coverOf(b), whatsapp: b.wa_number || null,
   });
@@ -399,12 +399,6 @@ app.post('/api/chat', wrap(async (req, res) => {
 }));
 
 // ---------- Voice: our own pipeline (Deepgram STT in browser, agent here, ElevenLabs TTS) ----------
-app.post('/api/voice/token', wrap(async (req, res) => {
-  if (!voice.enabled()) throw httpError(503, 'Voice is not set up');
-  await businessOr404(req.body?.businessId);
-  res.json({ token: await voice.sttToken() });
-}));
-
 // Warm, time-aware opener that invites the caller to talk; mentions one real item from the menu.
 async function warmGreeting(b) {
   const h = +new Date().toLocaleString('en-GB', { timeZone: 'Africa/Lagos', hour: '2-digit', hour12: false });
@@ -420,22 +414,31 @@ async function warmGreeting(b) {
   return forSpeech(open[Math.floor(Math.random() * open.length)]);
 }
 
-app.post('/api/voice/turn', wrap(async (req, res) => {
+// Browser asks for a call: we hand back the voice server URL and a 2-minute signed pass.
+app.post('/api/voice/pass', wrap(async (req, res) => {
   if (!voice.enabled()) throw httpError(503, 'Voice is not set up');
+  const business = await businessOr404(req.body?.businessId);
+  const sid = crypto.randomBytes(12).toString('hex');
+  const terms = [business.name, ...(await store.getMenu(business.id)).filter(m => m.available).map(m => m.name)];
+  res.json({ url: process.env.VOICE_URL.replace(/^http/, 'ws') + '/ws', pass: voice.callPass(business.id, sid, terms), sessionId: sid });
+}));
+
+// The voice server's brain: same agent + Postgres order state as chat and WhatsApp.
+app.post('/api/voice/brain', wrap(async (req, res) => {
+  if (!voice.fromVoiceServer(req)) return res.sendStatus(401);
   const { businessId, sessionId, messages = [], greet } = req.body || {};
-  if (!/^[a-zA-Z0-9_-]{8,64}$/.test(sessionId || '') || !Array.isArray(messages) || messages.length > 80) throw httpError(400, 'Bad request');
+  if (!/^[a-zA-Z0-9_-]{8,64}$/.test(sessionId || '') || !Array.isArray(messages) || messages.length > 120) throw httpError(400, 'Bad request');
   const business = await businessOr404(businessId);
   const callId = `web_${business.id}_${sessionId}`;
   let reply;
   if (greet) reply = await warmGreeting(business);
   else {
-    const ctx = { businessId: business.id, business, callId, channel: 'voice' };
-    reply = forSpeech((await runAgent(messages, ctx, agentDeps)).reply);
+    reply = forSpeech((await runAgent(messages, { businessId: business.id, business, callId, channel: 'voice' }, agentDeps)).reply);
     const all = [...messages, { role: 'assistant', content: reply }];
     await store.saveTranscript({ businessId: business.id, callId, messages: all,
       transcript: all.map(m => `${m.role === 'user' ? 'Customer' : 'Orderly'}: ${m.content}`).join('\n') });
   }
-  res.json({ reply, audio: await voice.speak(reply), order: await store.getOrder(callId) });
+  res.json({ reply, order: await store.getOrder(callId) });
 }));
 
 app.get('/api/order/:callId', wrap(async (req, res) => res.json(await store.getOrderView(req.params.callId))));
