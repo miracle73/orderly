@@ -288,9 +288,10 @@ if (info.voice && navigator.mediaDevices && window.AudioWorkletNode) {
   btn.hidden = false;
   fetch(info.voiceWarm).catch(() => {}); // wake the GPU while the customer looks at the page
   const MIC = `registerProcessor('mic', class extends AudioWorkletProcessor {
-    constructor() { super(); this.r = sampleRate / 16000; this.t = 0; this.o = new Int16Array(1600); this.n = 0; }
+    constructor() { super(); this.r = sampleRate / 16000; this.t = 0; this.o = new Uint8Array(800); this.n = 0; }
+    mu(v) { let x = Math.max(-32635, Math.min(32635, v * 32635 | 0)), s = x < 0 ? 0x80 : 0; if (s) x = -x; x += 0x84; let e = 7; for (let m = 0x4000; (x & m) === 0 && e > 0; e--, m >>= 1); return ~(s | (e << 4) | ((x >> (e + 3)) & 0x0F)) & 0xFF; }
     process([i]) { const c = i[0]; if (!c) return true;
-      for (; this.t < c.length; this.t += this.r) { const v = Math.max(-1, Math.min(1, c[this.t | 0])); this.o[this.n++] = v * 32767;
+      for (; this.t < c.length; this.t += this.r) { this.o[this.n++] = this.mu(c[this.t | 0]);
         if (this.n === this.o.length) { this.port.postMessage(this.o.buffer.slice(0)); this.n = 0; } }
       this.t -= c.length; return true; } });`;
   let ws, ctx, out, stream, live = false, t0, tick, playing = [], at = 0, mode = 'listening', ending = false;
@@ -298,23 +299,33 @@ if (info.voice && navigator.mediaDevices && window.AudioWorkletNode) {
   const show = () => { const s = Math.floor((Date.now() - t0) / 1000), tm = Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
     status({ listening: 'On call · ' + tm + ' · listening', thinking: 'Thinking…', speaking: 'Speaking…' }[out && out.currentTime < at ? 'speaking' : mode] || ''); };
   const hush = () => { playing.forEach(p => { try { p.stop(); } catch {} }); playing = []; at = 0; };
-  const play = buf => { const pcm = new Int16Array(buf), f = new Float32Array(pcm.length); for (let i = 0; i < pcm.length; i++) f[i] = pcm[i] / 32768;
-    const ab = out.createBuffer(1, f.length, 24000); ab.copyToChannel(f, 0); const src = out.createBufferSource(); src.buffer = ab; src.connect(out.destination);
+  const unmu = b => { const u = ~b & 0xFF, e = (u >> 4) & 7, m = ((((u & 0x0F) << 3) + 0x84) << e) - 0x84; return (u & 0x80 ? -m : m) / 32768; };
+  const play = buf => { const mu = new Uint8Array(buf), f = new Float32Array(mu.length); for (let i = 0; i < mu.length; i++) f[i] = unmu(mu[i]);
+    const ab = out.createBuffer(1, f.length, 16000); ab.copyToChannel(f, 0); const src = out.createBufferSource(); src.buffer = ab; src.connect(out.destination);
     at = Math.max(at, out.currentTime + 0.05); src.start(at); at += ab.duration; playing.push(src); src.onended = () => { playing = playing.filter(p => p !== src); if (ending && !playing.length) end('Call ended · thank you!'); }; };
   const ring = () => new Promise(done => { const c = new AudioContext(); [0, 0.5].forEach(d => { const o = c.createOscillator(), g = c.createGain(); o.frequency.value = 440; g.gain.setValueAtTime(0.08, c.currentTime + d); g.gain.setValueAtTime(0, c.currentTime + d + 0.35); o.connect(g).connect(c.destination); o.start(c.currentTime + d); o.stop(c.currentTime + d + 0.4); }); setTimeout(() => { c.close(); done(); }, 1000); });
   let pings = 0; const keep = setInterval(() => ++pings > 4 ? clearInterval(keep) : fetch(info.voiceWarm).catch(() => {}), 240000); // keep the line warm ~16 min while browsing
   const end = (note = 'Call ended') => {
-    if (!live) return; live = false; ending = false; clearInterval(tick); hush();
+    if (!live) return; live = false; hanging = true; ending = false; session = null; clearInterval(tick); hush();
     try { ws?.readyState === 1 && ws.send(JSON.stringify({ type: 'hangup' })); ws?.close(); } catch {}
     stream?.getTracks().forEach(t => t.stop()); ctx?.close(); out?.close();
     btn.textContent = '📞 Talk to us'; btn.classList.add('ring'); $('#orb').classList.remove('live'); status('Online · replies instantly'); window._add('tool', note);
   };
+  let session = null, drops = 0, hanging = false;
+  const getPass = () => fetch(API + '/api/voice/pass', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ businessId: BID, sessionId: session }) }).then(r => r.ok ? r.json() : Promise.reject(new Error('Voice is unavailable right now')));
+  const reconnect = async () => { // weak network dropped the line: come back to the same call and order
+    if (!live || hanging || drops >= 3) return end('Call dropped. Your order is saved; tap Talk to us to continue.');
+    drops++; status('Network is weak… reconnecting'); window._add('tool', '📶 Reconnecting…'); hush();
+    try { const p = await getPass(); const w = new WebSocket(p.url + '?pass=' + encodeURIComponent(p.pass)); w.binaryType = 'arraybuffer';
+      const okd = await new Promise(ok => { w.onopen = () => ok(true); w.onerror = () => ok(false); setTimeout(() => ok(false), 20000); });
+      if (!okd) throw 0; ws = w; ws.onmessage = onMsg; ws.onclose = reconnect; drops = 0; }
+    catch { setTimeout(reconnect, 2000); } };
   btn.onclick = async () => {
     if (live) return end();
     window._stopVoice(); window._resetLog(); openChat(); btn.textContent = 'Calling…'; btn.classList.remove('ring');
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
-      const [p] = await Promise.all([fetch(API + '/api/voice/pass', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ businessId: BID }) }).then(r => r.ok ? r.json() : Promise.reject(new Error('Voice is unavailable right now'))), ring()]);
+      const [p] = await Promise.all([getPass(), ring()]);
       status('Connecting you… one moment'); window._add('tool', '📞 Connecting your call…');
       for (let tries = 0; ; tries++) { // the voice GPU may be waking up: keep trying for up to ~2 minutes
         ws = new WebSocket(p.url + '?pass=' + encodeURIComponent(p.pass)); ws.binaryType = 'arraybuffer';
@@ -322,13 +333,16 @@ if (info.voice && navigator.mediaDevices && window.AudioWorkletNode) {
         if (okd) break; try { ws.close(); } catch {}
         if (tries >= 1) throw new Error('Our line is busy right now. Please try again in a minute, or chat with us instead.');
         status('Still connecting…'); }
-      out = new AudioContext({ sampleRate: 24000 }); ctx = new AudioContext();
+      out = new AudioContext({ sampleRate: 16000 }); ctx = new AudioContext();
       await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([MIC], { type: 'text/javascript' })));
       const mic = new AudioWorkletNode(ctx, 'mic'); ctx.createMediaStreamSource(stream).connect(mic);
       mic.port.onmessage = e => ws.readyState === 1 && ws.send(e.data);
       live = true; t0 = Date.now(); mode = 'thinking'; btn.textContent = '⏹ End call'; $('#orb').classList.add('live'); tick = setInterval(show, 300);
-      window._voiceSession = p.sessionId;
-      ws.onmessage = e => {
+      session = p.sessionId; drops = 0; hanging = false; window._voiceSession = p.sessionId;
+      ws.onmessage = onMsg; ws.onclose = reconnect;
+    } catch (e) { stream?.getTracks().forEach(t => t.stop()); btn.textContent = '📞 Talk to us'; btn.classList.add('ring'); toast(e.name === 'NotAllowedError' ? 'Please allow the microphone to talk to us' : e.message, 'error'); }
+  };
+  function onMsg(e) {
         if (typeof e.data !== 'string') return play(e.data);
         const m = JSON.parse(e.data);
         if (m.type === 'state') mode = m.v;
@@ -337,10 +351,7 @@ if (info.voice && navigator.mediaDevices && window.AudioWorkletNode) {
         else if (m.type === 'bot') { window._add('tool', '🔊 ' + m.text); if (m.order) window._renderOrder(m.order); }
         else if (m.type === 'end') { ending = true; if (!playing.length) end('Call ended · thank you!'); }
         else if (m.type === 'error') toast(m.text, 'error');
-      };
-      ws.onclose = () => end();
-    } catch (e) { stream?.getTracks().forEach(t => t.stop()); btn.textContent = '📞 Talk to us'; btn.classList.add('ring'); toast(e.name === 'NotAllowedError' ? 'Please allow the microphone to talk to us' : e.message, 'error'); }
-  };
+  }
   addEventListener('pagehide', () => end());
   const close0 = window.closeChat; window.closeChat = () => { if (live) end(); close0(); };
 }

@@ -35,6 +35,23 @@ UNFINISHED = re.compile(r"\b(and|or|but|so|um+|uh+|er|like|with|of|the|a|an|to|f
 BYE = re.compile(r"\b(goodbye|bye bye|bye for now|have a (lovely|great|nice) (day|evening|night))\b", re.I)
 
 
+def mulaw_decode(b, np):
+    u = ~np.frombuffer(b, dtype=np.uint8).astype(np.int16) & 0xFF
+    sign, exp, man = u & 0x80, (u >> 4) & 7, u & 0x0F
+    mag = (((man << 3) + 0x84) << exp) - 0x84
+    return np.where(sign != 0, -mag, mag).astype(np.float32) / 32768
+
+
+def mulaw_encode(x, np):
+    x = np.clip(x, -1, 1) * 32635
+    sign = (x < 0).astype(np.uint8) * 0x80
+    m = np.minimum(np.abs(x).astype(np.int32) + 0x84, 32767)
+    exp = np.floor(np.log2(np.maximum(m, 1))).astype(np.int32) - 7
+    exp = np.clip(exp, 0, 7)
+    man = (m >> (exp + 3)) & 0x0F
+    return (~(sign | (exp << 4) | man)).astype(np.uint8).tobytes()
+
+
 def unfinished(t: str) -> bool:
     t = t.strip()
     return bool(UNFINISHED.search(re.sub(r"[.,!?]+$", "", t))) or not re.search(r"[.!?]$", t)
@@ -77,7 +94,10 @@ class Voice:
     def _speak(self, text):
         out = [a.cpu().numpy() if hasattr(a, "cpu") else a for _, _, a in self.tts(text, voice=VOICE, speed=1.0)]
         audio = self.np.concatenate(out) if out else self.np.zeros(0, dtype=self.np.float32)
-        return (self.np.clip(audio, -1, 1) * 32767).astype(self.np.int16).tobytes()
+        np = self.np
+        n = int(len(audio) * 16000 / 24000)
+        audio = np.interp(np.linspace(0, len(audio) - 1, n), np.arange(len(audio)), audio) if n else audio
+        return mulaw_encode(audio, np)
 
     @modal.asgi_app()
     def web(self):
@@ -102,7 +122,8 @@ class Voice:
                 await sock.close(code=4401); return
             bid, sid = p["bid"], p["sid"]
             vad = load_silero_vad()  # tiny CPU model, one per call (it keeps per-stream state)
-            prompt = ("A Nigerian customer is ordering by phone. Menu: " + ", ".join(p.get("terms", [])[:40]) + ". Egusi, Ogbono, Jollof, Fufu, Suya, Amala, Eba.") if p.get("terms") else None  # bias Whisper toward the menu words
+            terms = p.get("terms", [])[:40]
+            prompt = (f"A Nigerian customer speaking Nigerian English or Pidgin is calling {terms[0]}. They may ask for: " + ", ".join(terms[1:]) + ".") if terms else None  # bias Whisper toward this business's words
             msgs, state = [], {"speaking_until": 0.0, "task": None, "pending": "", "inflight": None}
             send = lambda o: sock.send_text(json.dumps(o))
 
@@ -110,7 +131,7 @@ class Voice:
                 try:
                     await send({"type": "state", "v": "thinking"})
                     if text: msgs.append({"role": "user", "content": text}); state["inflight"] = text
-                    r = (await brain.post("/api/voice/brain", json={"businessId": bid, "sessionId": sid, "messages": msgs, "greet": greet})).json()
+                    r = (await brain.post("/api/voice/brain", json={"businessId": bid, "sessionId": sid, "messages": msgs, "greet": greet, "resume": bool(p.get("resume"))})).json()
                     reply = r.get("reply") or "Sorry, could you say that again?"
                     state["inflight"] = None
                     msgs.append({"role": "assistant", "content": reply})
@@ -121,7 +142,7 @@ class Voice:
                         async with me.gpu:
                             pcm = await asyncio.to_thread(me._speak, s)
                         await sock.send_bytes(pcm)
-                        state["speaking_until"] = max(state["speaking_until"], time.time()) + len(pcm) / 2 / 24000
+                        state["speaking_until"] = max(state["speaking_until"], time.time()) + len(pcm) / 16000
                     if BYE.search(reply): await send({"type": "end"})
                 except asyncio.CancelledError:
                     if text and msgs and msgs[-1].get("content") == text:
@@ -144,7 +165,7 @@ class Voice:
                     if msg.get("text"):
                         if json.loads(msg["text"]).get("type") == "hangup": break
                         continue
-                    chunk = np.frombuffer(msg["bytes"], dtype=np.int16).astype(np.float32) / 32768
+                    chunk = mulaw_decode(msg["bytes"], np)
                     leftover = np.concatenate([leftover, chunk])
                     while len(leftover) >= 512:
                         frame, leftover = leftover[:512], leftover[512:]

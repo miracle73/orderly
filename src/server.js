@@ -368,6 +368,7 @@ async function warmGreeting(b) {
   const h = +new Date().toLocaleString('en-GB', { timeZone: 'Africa/Lagos', hour: '2-digit', hour12: false });
   const part = h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening';
   const items = (await store.getMenu(b.id)).filter(m => m.available);
+  if (!items.length) return `${part}, and thank you for calling ${b.name}! I am sorry, we have nothing available right now. Please check back with us later. Goodbye!`;
   const pick = items[Math.floor(Math.random() * items.length)];
   const tease = pick ? [` Our ${pick.name} is a favourite today.`, ` You'll love our ${pick.name}.`, ''][Math.floor(Math.random() * 3)] : '';
   const open = [
@@ -382,20 +383,22 @@ async function warmGreeting(b) {
 app.post('/api/voice/pass', wrap(async (req, res) => {
   if (!voice.enabled()) throw httpError(503, 'Voice is not set up');
   const business = await businessOr404(req.body?.businessId);
-  const sid = crypto.randomBytes(12).toString('hex');
+  const resume = /^[a-f0-9]{24}$/.test(req.body?.sessionId || ''); // dropped call coming back: keep the same order
+  const sid = resume ? req.body.sessionId : crypto.randomBytes(12).toString('hex');
   const terms = [business.name, ...(await store.getMenu(business.id)).filter(m => m.available).map(m => m.name)];
-  res.json({ url: process.env.VOICE_URL.replace(/^http/, 'ws') + '/ws', pass: voice.callPass(business.id, sid, terms), sessionId: sid });
+  res.json({ url: process.env.VOICE_URL.replace(/^http/, 'ws') + '/ws', pass: voice.callPass(business.id, sid, terms, resume), sessionId: sid });
 }));
 
 // The voice server's brain: same agent + Postgres order state as chat and WhatsApp.
 app.post('/api/voice/brain', wrap(async (req, res) => {
   if (!voice.fromVoiceServer(req)) return res.sendStatus(401);
-  const { businessId, sessionId, messages = [], greet } = req.body || {};
+  const { businessId, sessionId, messages = [], greet, resume } = req.body || {};
   if (!/^[a-zA-Z0-9_-]{8,64}$/.test(sessionId || '') || !Array.isArray(messages) || messages.length > 120) throw httpError(400, 'Bad request');
   const business = await businessOr404(businessId);
   const callId = `web_${business.id}_${sessionId}`;
   let reply;
-  if (greet) reply = await warmGreeting(business);
+  if (greet && resume) reply = "Sorry about that, the network dropped for a moment. I am back, and I still have your order. Please go on.";
+  else if (greet) reply = await warmGreeting(business);
   else {
     reply = forSpeech((await runAgent(messages, { businessId: business.id, business, callId, channel: 'voice' }, agentDeps)).reply);
     const all = [...messages, { role: 'assistant', content: reply }];
