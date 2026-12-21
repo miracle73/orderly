@@ -131,7 +131,7 @@ class Voice:
                 try:
                     await send({"type": "state", "v": "thinking"})
                     if text: msgs.append({"role": "user", "content": text}); state["inflight"] = text
-                    r = (await brain.post("/api/voice/brain", json={"businessId": bid, "sessionId": sid, "messages": msgs, "greet": greet, "resume": bool(p.get("resume"))})).json()
+                    r = (await brain.post(p.get("brain") or "/api/voice/brain", json={"businessId": bid, "sessionId": sid, "messages": msgs, "greet": greet, "resume": bool(p.get("resume"))})).json()
                     reply = r.get("reply") or "Sorry, could you say that again?"
                     state["inflight"] = None
                     msgs.append({"role": "assistant", "content": reply})
