@@ -302,6 +302,7 @@ if (info.voice && navigator.mediaDevices && window.AudioWorkletNode) {
     const ab = out.createBuffer(1, f.length, 24000); ab.copyToChannel(f, 0); const src = out.createBufferSource(); src.buffer = ab; src.connect(out.destination);
     at = Math.max(at, out.currentTime + 0.05); src.start(at); at += ab.duration; playing.push(src); src.onended = () => { playing = playing.filter(p => p !== src); if (ending && !playing.length) end('Call ended · thank you!'); }; };
   const ring = () => new Promise(done => { const c = new AudioContext(); [0, 0.5].forEach(d => { const o = c.createOscillator(), g = c.createGain(); o.frequency.value = 440; g.gain.setValueAtTime(0.08, c.currentTime + d); g.gain.setValueAtTime(0, c.currentTime + d + 0.35); o.connect(g).connect(c.destination); o.start(c.currentTime + d); o.stop(c.currentTime + d + 0.4); }); setTimeout(() => { c.close(); done(); }, 1000); });
+  let pings = 0; const keep = setInterval(() => ++pings > 4 ? clearInterval(keep) : fetch(info.voiceWarm).catch(() => {}), 240000); // keep the line warm ~16 min while browsing
   const end = (note = 'Call ended') => {
     if (!live) return; live = false; ending = false; clearInterval(tick); hush();
     try { ws?.readyState === 1 && ws.send(JSON.stringify({ type: 'hangup' })); ws?.close(); } catch {}
@@ -314,8 +315,13 @@ if (info.voice && navigator.mediaDevices && window.AudioWorkletNode) {
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
       const [p] = await Promise.all([fetch(API + '/api/voice/pass', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ businessId: BID }) }).then(r => r.ok ? r.json() : Promise.reject(new Error('Voice is unavailable right now'))), ring()]);
-      ws = new WebSocket(p.url + '?pass=' + encodeURIComponent(p.pass)); ws.binaryType = 'arraybuffer';
-      await new Promise((ok, no) => { ws.onopen = ok; ws.onerror = () => no(new Error('Could not connect the call. Please try again.')); setTimeout(() => no(new Error('The line is busy. Please try again in a moment.')), 45000); });
+      status('Connecting you… one moment'); window._add('tool', '📞 Connecting your call…');
+      for (let tries = 0; ; tries++) { // the voice GPU may be waking up: keep trying for up to ~2 minutes
+        ws = new WebSocket(p.url + '?pass=' + encodeURIComponent(p.pass)); ws.binaryType = 'arraybuffer';
+        const okd = await new Promise(ok => { ws.onopen = () => ok(true); ws.onerror = ws.onclose = () => ok(false); setTimeout(() => ok(false), 60000); });
+        if (okd) break; try { ws.close(); } catch {}
+        if (tries >= 1) throw new Error('Our line is busy right now. Please try again in a minute, or chat with us instead.');
+        status('Still connecting…'); }
       out = new AudioContext({ sampleRate: 24000 }); ctx = new AudioContext();
       await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([MIC], { type: 'text/javascript' })));
       const mic = new AudioWorkletNode(ctx, 'mic'); ctx.createMediaStreamSource(stream).connect(mic);
