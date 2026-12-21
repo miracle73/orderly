@@ -33,7 +33,7 @@ app.use((req, res, next) => {
 });
 if (!process.env.AWS_LAMBDA_FUNCTION_NAME) app.use(express.static(path.join(__dirname, '../public')));
 
-const agentDeps = { llm: llm.chat, runTool, getOrder: store.getOrder };
+const agentDeps = { llm: llm.chat, runTool, getOrder: store.getOrder, getMenu: store.getMenu };
 const wrap = fn => (req, res) => fn(req, res).catch(e => {
   console.error(e);
   res.status(e.status || 500).json({ error: e.status ? e.message : 'Something went wrong' });

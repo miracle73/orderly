@@ -19,7 +19,7 @@ const TOOLS = [
   fn('cancel_order', 'Cancel the whole order. Only if the caller explicitly asks.'),
 ];
 
-const systemPrompt = (order, channel, businessName) => {
+const systemPrompt = (order, channel, businessName, menu = []) => {
   const phone = channel !== 'web';
   return `You are Orderly, the warm assistant for ${businessName || 'our business'}, a small business in Africa. You take orders and bookings. This is ${phone ? 'a live phone call' : 'a text chat'}.
 
@@ -42,6 +42,13 @@ FLOW
 1. Take the order. 2. When they are done, read it back once with the total and ask "Shall I confirm your order?" 3. Only on a clear yes: confirm_order, then send_payment_link. 4. Tell them how to pay (${phone ? 'the link is on their screen or sent by text' : 'the link'}), and ask if there is anything else. 5. If they say no or thank you: thank them for ordering from ${businessName || 'us'} and end with "Goodbye!".
 - If they want a change after the payment link was sent: call change_after_link first, make the change, then read back and confirm again.
 
+MENU (always available to you; never say you cannot see the menu):
+${menu.length ? menu.map(m => `- ${m.name}: ${(m.priceKobo / 100).toLocaleString()} naira`).join('\n') : '- (no items yet)'}
+${phone ? `
+LISTENING (speech-to-text often mishears Nigerian food words)
+- Map sound-alike words to the closest menu item, e.g. "Yuki-zi", "gucci", "a goosey" = Egusi. Only ever match to items that are on the MENU above; if nothing on the MENU sounds like it, say we do not have it and offer what we have. If one item clearly matches, use it and say its real name; if unsure, ask "Did you mean Egusi Soup?".
+- Ignore filler and echoes ("hello", "yes", greetings) when an order is in progress.` : ''}
+
 CURRENT ORDER: ${summarize(order)}`;
 };
 
@@ -51,7 +58,8 @@ async function runAgent(history, ctx, deps) {
     .filter(m => (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string' && m.content.trim())
     .slice(-30)
     .map(({ role, content }) => ({ role, content }));
-  const messages = [{ role: 'system', content: systemPrompt(await getOrder(ctx.callId), ctx.channel, ctx.business?.name) }, ...convo];
+  const menu = deps.getMenu ? (await deps.getMenu(ctx.businessId)).filter(m => m.available) : [];
+  const messages = [{ role: 'system', content: systemPrompt(await getOrder(ctx.callId), ctx.channel, ctx.business?.name, menu) }, ...convo];
   const steps = [];
 
   for (let i = 0; i < 8; i++) {

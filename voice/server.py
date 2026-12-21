@@ -71,7 +71,7 @@ class Voice:
     # ---------- model calls (run off the event loop, one GPU job at a time) ----------
     def _transcribe(self, pcm, prompt=None):
         segs, _ = self.stt.transcribe(pcm, language="en", beam_size=1, vad_filter=False, condition_on_previous_text=False,
-                                      initial_prompt=prompt)
+                                      initial_prompt=prompt, hotwords=prompt)
         return " ".join(s.text.strip() for s in segs).strip()
 
     def _speak(self, text):
@@ -102,7 +102,7 @@ class Voice:
                 await sock.close(code=4401); return
             bid, sid = p["bid"], p["sid"]
             vad = load_silero_vad()  # tiny CPU model, one per call (it keeps per-stream state)
-            prompt = ", ".join(p.get("terms", [])[:40]) or None  # bias Whisper toward the menu words
+            prompt = ("A Nigerian customer is ordering by phone. Menu: " + ", ".join(p.get("terms", [])[:40]) + ". Egusi, Ogbono, Jollof, Fufu, Suya, Amala, Eba.") if p.get("terms") else None  # bias Whisper toward the menu words
             msgs, state = [], {"speaking_until": 0.0, "task": None, "pending": "", "inflight": None}
             send = lambda o: sock.send_text(json.dumps(o))
 
