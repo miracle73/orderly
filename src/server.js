@@ -359,7 +359,7 @@ app.post('/api/chat', wrap(async (req, res) => {
     businessId: business.id, callId, phone, messages: all,
     transcript: all.filter(m => m.role !== 'system').map(m => `${m.role === 'user' ? 'Customer' : 'Orderly'}: ${m.content}`).join('\n'),
   });
-  res.json({ reply, steps, order: await store.getOrder(callId) });
+  res.json({ reply, steps, order: await store.getOrderView(callId) });
 }));
 
 // ---------- Voice: Orderly Voice (our own GPU server: Silero VAD + Whisper + Kokoro) ----------
@@ -405,7 +405,7 @@ app.post('/api/voice/brain', wrap(async (req, res) => {
     await store.saveTranscript({ businessId: business.id, callId, messages: all,
       transcript: all.map(m => `${m.role === 'user' ? 'Customer' : 'Orderly'}: ${m.content}`).join('\n') });
   }
-  res.json({ reply, order: await store.getOrder(callId) });
+  res.json({ reply, order: await store.getOrderView(callId) });
 }));
 
 app.get('/api/order/:callId', wrap(async (req, res) => res.json(await store.getOrderView(req.params.callId))));
